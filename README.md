@@ -20,7 +20,7 @@ Official implementation of the paper *PCWNet: Probabilistic Coarse-to-Fine Warp 
   <img src="figs/1.png" alt="Figure 1: coarse-to-fine candidate evolution" width="88%">
 </div>
 
-**Figure 2** presents the PCWNet model architecture. The shared Coarse Semantic Encoder and the two Fine Feature Pyramid branches feed the Prompt-conditioned Anchor Decoder, the layer3–layer1 Object Warp Refiner stages, and the Cross-view Reranker.
+**Figure 2** presents the PCWNet model architecture. The shared Coarse Semantic Encoder and the two Fine Feature Pyramid branches feed the Prompt-conditioned Anchor Decoder, the stage1–stage3 Object Warp Refiner stages, and the Cross-view Reranker.
 
 <div align="center">
   <img src="figs/2.png" alt="Figure 2: PCWNet model architecture" width="94%">
@@ -32,8 +32,8 @@ Official implementation of the paper *PCWNet: Probabilistic Coarse-to-Fine Warp 
 
 ### Pretrained Models
 
-| Model             | Task                | Description                                | Link                                                                                              |
-| :---------------- | :------------------ | :----------------------------------------- | :------------------------------------------------------------------------------------------------ |
+| Model             | Task                | Description                | Link                                                                                              |
+| :---------------- | :------------------ | :------------------------- | :------------------------------------------------------------------------------------------------ |
 | `DroneAerial.pth` | Drone-to-Satellite  | Best validation checkpoint | [Download](https://drive.google.com/file/d/1r1sLfu3F5jZdlWJC5CskkFE_t1MqosFr/view?usp=drive_link) |
 | `SVI.pth`         | Ground-to-Satellite | Best validation checkpoint | [Download](https://drive.google.com/file/d/1_1u14Ypq1a9PBD4U_SPnXwpKjjYynqAM/view?usp=drive_link) |
 
@@ -146,7 +146,7 @@ Reported metrics include `iou`, `acc25`, `acc50`, and the candidate-level `oracl
 
 ## Inference
 
-`src/demo.py` runs a single sample through the model and exports the candidate lifecycle as a set of images (point prompt, ground truth, coarse Top-K candidates, layer3/layer1 refinement, and the final reranked prediction).
+`src/demo.py` runs a single sample through the model and exports the candidate lifecycle as a set of images (point prompt, ground truth, coarse Top-K candidates, stage3/stage1 refinement, and the final reranked prediction).
 
 ```bash
 python src/demo.py --data_name CVOGL_DroneAerial --split test --index 0 --checkpoint saved_models/DroneAerial.pth --save_dir vis

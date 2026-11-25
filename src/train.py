@@ -42,6 +42,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--checkpoint", default="saved_models/PCWNet_best.pth")
     parser.add_argument("--resume", default="")
     parser.add_argument("--eval", action="store_true")
+    parser.add_argument(
+        "--generalization",
+        action="store_true",
+        help="Evaluate a source checkpoint (--resume) on VIGOR-Building/test",
+    )
     parser.add_argument("--split", default="val", choices=["val", "test"])
     parser.add_argument("--print_freq", type=int, default=100)
     return parser.parse_args()
@@ -57,8 +62,11 @@ def set_seed(seed: int) -> None:
 
 
 def validate_args(args: argparse.Namespace) -> None:
-    """Reject invalid training schedules before allocating model resources."""
-    if args.eval:
+    """Validate evaluation checkpoint and training schedule options."""
+    if args.eval or args.generalization:
+        if not args.resume:
+            mode = "--generalization" if args.generalization else "--eval"
+            raise ValueError(f"{mode} requires --resume")
         return
     if args.epochs < 1:
         raise ValueError("--epochs must be at least 1")
@@ -135,11 +143,13 @@ def build_scheduler(
     return torch.optim.lr_scheduler.LambdaLR(optimizer, schedule)
 
 
-def build_dataset(args: argparse.Namespace, split: str, augment: bool) -> RSDataset:
+def build_dataset(
+    args: argparse.Namespace, split: str, augment: bool, data_name: str | None = None
+) -> RSDataset:
     """Build one dataset split with the requested augmentation mode."""
     return RSDataset(
         data_root=args.data_root,
-        data_name=args.data_name,
+        data_name=args.data_name if data_name is None else data_name,
         split_name=split,
         transform=ImageNetTransform(),
         augment=augment,
@@ -160,10 +170,12 @@ def build_data_loader(
     )
 
 
-def build_loader(args: argparse.Namespace, split: str, augment: bool) -> DataLoader:
+def build_loader(
+    args: argparse.Namespace, split: str, augment: bool, data_name: str | None = None
+) -> DataLoader:
     """Build a dataset loader for the requested split and augmentation mode."""
     return build_data_loader(
-        args, build_dataset(args, split, augment), shuffle=augment
+        args, build_dataset(args, split, augment, data_name), shuffle=augment
     )
 
 
@@ -333,13 +345,15 @@ def main() -> None:
     print(f"device={device}")
     model = build_model(args).to(device)
     criterion = build_criterion().to(device)
-    if args.eval:
-        if not args.resume:
-            raise ValueError("--eval requires --resume")
-        checkpoint = load_checkpoint(args.resume, model)
+    if args.eval or args.generalization:
+        load_checkpoint(args.resume, model)
         print("loaded checkpoint")
+        data_name, split = args.data_name, args.split
+        if args.generalization:
+            data_name, split = "VIGOR-Building", "test"
+            print(f"generalization: source={args.data_name} target={data_name}/{split}")
         metrics = run_epoch(
-            model, criterion, build_loader(args, args.split, False), None, device, 0,
+            model, criterion, build_loader(args, split, False, data_name), None, device, 0,
             args.print_freq,
         )
         print(json.dumps(metrics, indent=2))

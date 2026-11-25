@@ -48,44 +48,76 @@ class PCWNetConfig:
 
 
 class CoarseSemanticEncoder(nn.Module):
-    """Shared supervised ConvNeXt encoder for cross-view candidate search."""
-
-    out_channels = 768
+    """Shared encoder that returns a stride-32 map for candidate search."""
 
     def __init__(self, pretrained: bool) -> None:
-        """Build the ConvNeXt-Tiny feature extraction backbone."""
         super().__init__()
-        # Coarse semantic backbone.
+        # Keep exactly one coarse backbone line uncommented.
+        self.features, self.out_channels = self._convnext_tiny(pretrained)
+        # self.features, self.out_channels = self._resnet50(pretrained)
+        # self.features, self.out_channels = self._swin_t(pretrained)
+
+    @staticmethod
+    def _convnext_tiny(pretrained: bool) -> Tuple[nn.Module, int]:
         weights = models.ConvNeXt_Tiny_Weights.DEFAULT if pretrained else None
-        self.features = models.convnext_tiny(weights=weights).features
+        return models.convnext_tiny(weights=weights).features, 768
+
+    @staticmethod
+    def _resnet50(pretrained: bool) -> Tuple[nn.Module, int]:
+        weights = models.ResNet50_Weights.DEFAULT if pretrained else None
+        base = models.resnet50(weights=weights)
+        features = nn.Sequential(
+            base.conv1, base.bn1, base.relu, base.maxpool,
+            base.layer1, base.layer2, base.layer3, base.layer4,
+        )
+        return features, 2048
+
+    @staticmethod
+    def _swin_t(pretrained: bool) -> Tuple[nn.Module, int]:
+        weights = models.Swin_T_Weights.DEFAULT if pretrained else None
+        base = models.swin_t(weights=weights)
+        # Normalize the final NHWC stage, then return an NCHW feature map.
+        return nn.Sequential(base.features, base.norm, base.permute), 768
 
     def forward(self, images: torch.Tensor) -> torch.Tensor:
         """Encode ``[B, 3, H, W]`` images into a coarse feature map."""
-        return self.features(images)  # [B, 768, H/32, W/32]
+        return self.features(images)
 
 
 class FineFeaturePyramid(nn.Module):
-    """View-specific ResNet34 pyramid for object-level warp refinement."""
-
-    out_channels = {"layer3": 64, "layer2": 128, "layer1": 256}
+    """View-specific pyramid with stride-4, stride-8, and stride-16 maps."""
 
     def __init__(self, pretrained: bool) -> None:
-        """Build the ResNet34 stem and three-level feature pyramid."""
         super().__init__()
-        weights = models.ResNet34_Weights.DEFAULT if pretrained else None
-        base = models.resnet34(weights=weights)
-        # Fine-grained feature backbone and pyramid stages.
+        # Keep exactly one fine backbone line uncommented for both views.
+        self._init_resnet(models.resnet34, (64, 128, 256), pretrained)
+        # self._init_resnet(models.resnet18, (64, 128, 256), pretrained)
+        # self._init_convnext_tiny(pretrained)
+
+    def _init_resnet(self, build_backbone, channels: Tuple[int, int, int], pretrained: bool) -> None:
+        weights = models.get_model_weights(build_backbone).DEFAULT if pretrained else None
+        base = build_backbone(weights=weights)
         self.stem = nn.Sequential(base.conv1, base.bn1, base.relu, base.maxpool)
         self.layer3 = base.layer1
         self.layer2 = base.layer2
         self.layer1 = base.layer3
+        self.out_channels = dict(zip(("layer3", "layer2", "layer1"), channels))
+
+    def _init_convnext_tiny(self, pretrained: bool) -> None:
+        weights = models.ConvNeXt_Tiny_Weights.DEFAULT if pretrained else None
+        features = models.convnext_tiny(weights=weights).features
+        self.stem = features[0]
+        self.layer3 = features[1]
+        self.layer2 = features[2:4]
+        self.layer1 = features[4:6]
+        self.out_channels = {"layer3": 96, "layer2": 192, "layer1": 384}
 
     def forward(self, images: torch.Tensor) -> TensorDict:
         """Return multi-scale feature maps for ``[B, 3, H, W]`` images."""
-        x = self.stem(images)  # [B, 64, H/4, W/4]
-        layer3 = self.layer3(x)  # [B, 64, H/4, W/4]
-        layer2 = self.layer2(layer3)  # [B, 128, H/8, W/8]
-        layer1 = self.layer1(layer2)  # [B, 256, H/16, W/16]
+        x = self.stem(images)
+        layer3 = self.layer3(x)
+        layer2 = self.layer2(layer3)
+        layer1 = self.layer1(layer2)
         return {
             "layer3": layer3,
             "layer2": layer2,
@@ -528,12 +560,13 @@ class PCWNet(nn.Module):
         )
 
         # Multi-scale candidate box refinement module.
-        fine_channels = FineFeaturePyramid.out_channels
+        query_fine_channels = self.query_fine_encoder.out_channels
+        reference_fine_channels = self.reference_fine_encoder.out_channels
         self.refiners = nn.ModuleDict(
             {
                 level: ObjectWarpRefiner(
-                    query_channels=fine_channels[level],
-                    reference_channels=fine_channels[level],
+                    query_channels=query_fine_channels[level],
+                    reference_channels=reference_fine_channels[level],
                     hidden_dim=cfg.refinement_dim,
                     patch_size=cfg.refinement_patch_size,
                 )
@@ -542,8 +575,8 @@ class PCWNet(nn.Module):
         )
         # Cross-view candidate reranking module.
         self.reranker = CrossViewReranker(
-            query_channels=FineFeaturePyramid.out_channels,
-            reference_channels=FineFeaturePyramid.out_channels,
+            query_channels=query_fine_channels,
+            reference_channels=reference_fine_channels,
             levels=("layer1", "layer2"),
             hidden_dim=cfg.reranker_dim,
             heads=cfg.reranker_heads,
@@ -591,18 +624,18 @@ class PCWNet(nn.Module):
             raise ValueError("query and reference batch sizes must match")
 
         # Coarse semantic encoding for global cross-view candidate search.
-        query_coarse = self._encode_coarse(query_images)  # [B, 768, Hq/32, Wq/32]
-        reference_coarse = self._encode_coarse(reference_images)  # [B, 768, Hr/32, Wr/32]
+        query_coarse = self._encode_coarse(query_images)  # [B, C, Hq/32, Wq/32]
+        reference_coarse = self._encode_coarse(reference_images)  # [B, C, Hr/32, Wr/32]
         # Fine feature pyramids for local object-level refinement.
-        query_fine = self.query_fine_encoder(query_images)  # layer3/2/1: [B, 64/128/256, Hq/4/8/16, Wq/4/8/16]
-        reference_fine = self.reference_fine_encoder(reference_images)  # layer3/2/1: [B, 64/128/256, Hr/4/8/16, Wr/4/8/16]
+        query_fine = self.query_fine_encoder(query_images)
+        reference_fine = self.reference_fine_encoder(reference_images)
 
         # Prompt-conditioned coarse matching over the reference anchor grid.
-        prompt_coarse = prompt_weighted_pool(query_coarse, prompt_map)  # [B, 768]
+        prompt_coarse = prompt_weighted_pool(query_coarse, prompt_map)  # [B, C]
         prompt_token = self.query_coarse_proj(prompt_coarse)  # [B, D]
         reference_grid = F.adaptive_avg_pool2d(
             reference_coarse, cfg.anchor_grid_size
-        )  # [B, 768, Ah, Aw]
+        )  # [B, C, Ah, Aw]
         reference_grid = self.reference_coarse_proj(reference_grid)  # [B, D, Ah, Aw]
         batch, channels, anchor_h, anchor_w = reference_grid.shape  # B, D, Ah, Aw
         reference_tokens = reference_grid.flatten(2).transpose(1, 2)  # [B, Ah*Aw, D]
