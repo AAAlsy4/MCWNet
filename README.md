@@ -161,3 +161,59 @@ This writes `01_query_point_prompt.png` … `06_final_reranked_prediction.png` i
 | `--index`      | `0`                            | Sample index within the split      |
 | `--checkpoint` | `saved_models/PCWNet_best.pth` | Checkpoint to load                 |
 | `--save_dir`   | `vis`                          | Output directory                   |
+
+## Object-click sensitivity experiment
+
+`src/point_sensitivity.py` has two modes selected by `--mode`. This experiment
+measures whether changing the clicked object changes the predicted satellite box.
+It does not evaluate localization correctness and requires no new satellite labels.
+
+Generation uses the official **Grounding DINO Base** (Swin-B) weights from
+[IDEA Research](https://huggingface.co/IDEA-Research/grounding-dino-base),
+the open-set detector described in the [ECCV 2024 paper](https://arxiv.org/abs/2303.05499).
+Its open vocabulary includes buildings, unlike standard COCO detector classes.
+Detection accuracy on these query images still needs inspection; no detector
+guarantees that every selected box is a distinct real object.
+
+Generate paired clicks from the original test split:
+
+```bash
+python src/point_sensitivity.py --mode generate --data_name CVOGL_DroneAerial --text "building." --preview_dir vis/drone_point_pairs
+```
+
+The first run downloads the detector. `--detector` also accepts a local model
+directory. For an initial trial, add `--max_samples 20`. By default, each pair
+contains two same-label boxes with confidence >= 0.4, area >= 0.5% of the query,
+center separation >= 30% of the image diagonal, and intersection <= 10% of the
+smaller box. The farthest qualifying pair is selected. Images without a valid
+pair are skipped and recorded; fixed-coordinate clicks are never substituted.
+Use `--text`, `--box_threshold`, `--text_threshold`, `--min_area`,
+`--min_distance`, and `--max_overlap` to control generation. Inspect the previews
+before fixing the generated file for all comparison methods.
+
+Evaluate the frozen PCWNet checkpoint on those clicks:
+
+```bash
+python src/point_sensitivity.py --mode evaluate --data_name CVOGL_DroneAerial --checkpoint saved_models/DroneAerial.pth
+```
+
+For Ground-to-Satellite, use `--data_name CVOGL_SVI` in both commands and
+`--checkpoint saved_models/SVI.pth` for evaluation. Evaluation does not require
+Transformers or the detection model. The checkpoint's candidate budget is preserved
+unless `--topk` is provided.
+
+Default paired-file path: `data/<data_name>/<data_name>_point_pairs.pth`.
+Override with `--pairs_pth`; override the original test metadata with `--source_pth`.
+The saved dictionary contains `records` (two original eight-field CVOGL records
+per pair with updated pixel click coordinates), `pairs` (record indices, source
+index, query dimensions, detector boxes/scores/labels), generation settings,
+and skipped records. `records` retains the original satellite-box fields only
+for format compatibility; these fields are not labels for the new clicks and
+are never used by this evaluation. The dictionary itself is not a standard
+RSDataset split; other baselines can read its `records` and `pairs` directly.
+
+Evaluation saves per-pair clicks, both normalized satellite predictions, and
+their IoU in `<pairs_pth stem>.results.json` (override with `--results`). It reports
+mean/median/std IoU and fractions with IoU >= 0.5/0.9. Lower pair IoU indicates
+greater response to the changed click. Reuse exactly the same paired file for
+all baselines and report the processed/retained sample counts.

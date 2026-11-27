@@ -14,3 +14,7 @@ numpy>=1.24.4,<3
 opencv-python-headless>=4.9.0.80,<6
 albumentations>=2.0,<3
 matplotlib>=3.7,<4
+
+# Install requirements.txt first. Optional Grounding DINO dependencies:
+transformers>=4.50,<5
+Pillow>=10,<13
