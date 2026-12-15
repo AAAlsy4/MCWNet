@@ -1,6 +1,8 @@
+from dataclasses import dataclass
+import inspect
 import os
 import random
-from xml.etree import ElementTree
+from typing import Tuple
 
 import cv2
 import numpy as np
@@ -11,21 +13,89 @@ import albumentations
 
 cv2.setNumThreads(0)
 
-    
+
 class DatasetNotFoundError(Exception):
     """Raised when a requested dataset is not supported."""
 
 
-def read_building_bbox(label_path, building_id):
-    """Read the XYXY box for a building ID from a VIGOR annotation."""
-    annotation = ElementTree.parse(label_path)
-    for obj in annotation.findall("object"):
-        if obj.findtext("name") == str(building_id):
-            return np.array(
-                [float(obj.findtext(f"bndbox/{edge}")) for edge in ("xmin", "ymin", "xmax", "ymax")],
-                dtype=np.float32,
-            )
-    raise ValueError(f"Building {building_id} is missing from {label_path}")
+@dataclass(frozen=True)
+class DatasetSpec:
+    """Configuration describing one CVOGL or CVOGL-MO dataset variant."""
+
+    name: str
+    base_name: str
+    is_multi_object: bool
+    query_hw: Tuple[int, int]
+    query_patch_scales: Tuple[Tuple[float, float], ...]
+
+
+DATASET_SPECS = {
+    "CVOGL_DroneAerial": DatasetSpec(
+        name="CVOGL_DroneAerial",
+        base_name="CVOGL_DroneAerial",
+        is_multi_object=False,
+        query_hw=(256, 256),
+        query_patch_scales=((0.25, 0.25),),
+    ),
+    "CVOGL_SVI": DatasetSpec(
+        name="CVOGL_SVI",
+        base_name="CVOGL_SVI",
+        is_multi_object=False,
+        query_hw=(256, 512),
+        query_patch_scales=((0.25, 0.25), (0.50, 0.30), (0.75, 0.40)),
+    ),
+    "CVOGL-MO_DroneAerial": DatasetSpec(
+        name="CVOGL-MO_DroneAerial",
+        base_name="CVOGL_DroneAerial",
+        is_multi_object=True,
+        query_hw=(256, 256),
+        query_patch_scales=((0.25, 0.25),),
+    ),
+    "CVOGL-MO_SVI": DatasetSpec(
+        name="CVOGL-MO_SVI",
+        base_name="CVOGL_SVI",
+        is_multi_object=True,
+        query_hw=(256, 512),
+        query_patch_scales=((0.25, 0.25), (0.50, 0.30), (0.75, 0.40)),
+    ),
+}
+SUPPORTED_DATASETS = tuple(DATASET_SPECS.keys())
+
+
+def get_dataset_spec(data_name: str) -> DatasetSpec:
+    """Return the dataset specification for a supported CVOGL/CVOGL-MO task."""
+    spec = DATASET_SPECS.get(data_name)
+    if spec is None:
+        raise DatasetNotFoundError(f"Unsupported dataset: {data_name}")
+    return spec
+
+
+def load_pth_file(path: str):
+    """Load a trusted CVOGL metadata/checkpoint file across PyTorch versions."""
+    kwargs = {"map_location": "cpu"}
+    if "weights_only" in inspect.signature(torch.load).parameters:
+        kwargs["weights_only"] = False
+    return torch.load(path, **kwargs)
+
+
+def resolve_split_path(data_root: str, data_name: str, split_name: str) -> str:
+    """Resolve the annotation ``.pth`` path for a dataset split."""
+    spec = get_dataset_spec(data_name)
+    data_dir = os.path.join(data_root, spec.base_name)
+    if split_name == "train" and spec.is_multi_object:
+        candidates = (
+            os.path.join(data_dir, f"{spec.base_name}_train_expand.pth"),
+            os.path.join(data_dir, "train_expand.pth"),
+            os.path.join(data_dir, f"{spec.name}_train.pth"),
+        )
+        for candidate in candidates:
+            if os.path.isfile(candidate):
+                return candidate
+        raise FileNotFoundError(
+            f"Could not find expanded CVOGL-MO training annotations for {data_name}. "
+            f"Checked: {', '.join(candidates)}"
+        )
+    return os.path.join(data_dir, f"{spec.base_name}_{split_name}.pth")
 
 
 class MyAugment:
@@ -136,7 +206,7 @@ class RSDataset(Dataset):
     """Load query/reference image pairs and Gaussian click prompts."""
 
     def __init__(self, data_root, data_name='CVOGL', split_name='train', img_size=1024,
-                 transform=None, augment=False):
+                 transform=None, augment=False, annotation_path=None):
         """Load split metadata and configure dataset-specific transforms."""
         self.data_root = data_root
         self.data_name = data_name
@@ -146,29 +216,16 @@ class RSDataset(Dataset):
         self.augment=augment
 
         self.myaugment = MyAugment()
+        self.spec = get_dataset_spec(self.data_name)
 
-        data_dir = os.path.join(data_root, self.data_name)
-        if self.data_name == 'CVOGL_DroneAerial':
-            data_path = os.path.join(data_dir, '{0}_{1}.pth'.format(self.data_name, split_name))
-            self.data_list = torch.load(data_path)
-            self.queryimg_dir = os.path.join(data_dir, 'query')
-            self.rsimg_dir = os.path.join(data_dir, 'satellite')
-            self.rs_wh = 1024
-            self.query_featuremap_hw = (256, 256) #52 #32
-        elif self.data_name == 'CVOGL_SVI':
-            data_path = os.path.join(data_dir, '{0}_{1}.pth'.format(self.data_name, split_name))
-            self.data_list = torch.load(data_path)
-            self.queryimg_dir = os.path.join(data_dir, 'query')
-            self.rsimg_dir = os.path.join(data_dir, 'satellite')
-            self.rs_wh = 1024
-            self.query_featuremap_hw = (256, 512)
-        elif self.data_name == 'VIGOR-Building':
-            self.vigor_dir = data_dir
-            self.data_list = torch.load(os.path.join(data_dir, f"{split_name}.pth"), map_location="cpu")
-            self.rs_wh = 1024
-            self.query_featuremap_hw = (256, 512)
-        else:
-            raise DatasetNotFoundError(f"Unsupported dataset: {self.data_name}")
+        data_dir = os.path.join(data_root, self.spec.base_name)
+        data_path = annotation_path or resolve_split_path(data_root, self.data_name, split_name)
+        self.data_path = data_path
+        self.data_list = load_pth_file(data_path)
+        self.queryimg_dir = os.path.join(data_dir, 'query')
+        self.rsimg_dir = os.path.join(data_dir, 'satellite')
+        self.rs_wh = 1024
+        self.query_featuremap_hw = self.spec.query_hw
         
         self.rs_transform = albumentations.Compose([   
             albumentations.RandomSizedBBoxSafeCrop(width=self.rs_wh, height=self.rs_wh, erosion_rate=0.2, p=0.2),
@@ -201,39 +258,12 @@ class RSDataset(Dataset):
         """Return the number of query/reference pairs in the split."""
         return len(self.data_list)
 
-    def _load_vigor_pair(self, idx):
-        """Load a building pair and map its annotations to the model input sizes."""
-        city, query_name, query_label, rs_name, rs_label, building_id = self.data_list[idx]
-        query_dir = os.path.join(self.vigor_dir, city, "query")
-        rs_dir = os.path.join(self.vigor_dir, city, "satellite")
-        query_box = read_building_bbox(os.path.join(query_dir, "labels", query_label), building_id)
-        bbox = read_building_bbox(os.path.join(rs_dir, "labels", rs_label), building_id)
-        query_path = os.path.join(query_dir, "images", query_name)
-        rs_path = os.path.join(rs_dir, "images", rs_name)
-        queryimg = cv2.imread(query_path)
-        rsimg = cv2.imread(rs_path)
-        if queryimg is None or rsimg is None:
-            raise OSError(f"Could not read image: {query_path if queryimg is None else rs_path}")
-
-        query_h, query_w = self.query_featuremap_hw
-        click_xy = (query_box[:2] + query_box[2:]) / 2
-        click_xy *= (query_w / queryimg.shape[1], query_h / queryimg.shape[0])
-        rs_h, rs_w = rsimg.shape[:2]
-        bbox[0::2] *= self.rs_wh / rs_w
-        bbox[1::2] *= self.rs_wh / rs_h
-        queryimg = cv2.resize(queryimg, (query_w, query_h), interpolation=cv2.INTER_AREA)
-        rsimg = cv2.resize(rsimg, (self.rs_wh, self.rs_wh))
-        return queryimg, rsimg, click_xy, bbox, "building"
-
     def __getitem__(self, idx):
         """Load one pair, its pixel-space box, and a Gaussian click map."""
-        if self.data_name == 'VIGOR-Building':
-            queryimg, rsimg, click_xy, bbox, cls_name = self._load_vigor_pair(idx)
-        else:
-            _, queryimg_name, rsimg_name, _, click_xy, bbox, _, cls_name = self.data_list[idx]
-            bbox = np.array(bbox, dtype=int)
-            queryimg = cv2.imread(os.path.join(self.queryimg_dir, queryimg_name))
-            rsimg = cv2.imread(os.path.join(self.rsimg_dir, rsimg_name))
+        _, queryimg_name, rsimg_name, _, click_xy, bbox, _, cls_name = self.data_list[idx]
+        bbox = np.clip(np.array(bbox, dtype=int), 0, self.rs_wh)
+        queryimg = cv2.imread(os.path.join(self.queryimg_dir, queryimg_name))
+        rsimg = cv2.imread(os.path.join(self.rsimg_dir, rsimg_name))
 
         queryimg = cv2.cvtColor(queryimg, cv2.COLOR_BGR2RGB)
         if self.augment:
@@ -257,19 +287,14 @@ class RSDataset(Dataset):
         
         query_featuremap_hw = self.query_featuremap_hw
         click_hw = (int(click_xy[1]), int(click_xy[0]))
-        
-        mat_clickhw = np.zeros((query_featuremap_hw[0], query_featuremap_hw[1]), dtype=np.float32)
 
-        click_h = [pow(one - click_hw[0], 2) for one in range(query_featuremap_hw[0])]
-        click_w = [pow(one - click_hw[1], 2) for one in range(query_featuremap_hw[1])]
         norm_hw = pow(query_featuremap_hw[0] * query_featuremap_hw[0] + query_featuremap_hw[1] * query_featuremap_hw[1], 0.5)
-        
+
         # Gaussian kernel transfer, for Drone the sd is 0.05, SVI is 0.15
         sigma = 0.10 * norm_hw
-        
-        for i in range(query_featuremap_hw[0]):
-            for j in range(query_featuremap_hw[1]):
-                distance = pow(click_h[i] + click_w[j], 0.5)
-                mat_clickhw[i, j] = np.exp(-distance**2 / (2 * sigma**2))
-        
+
+        yy, xx = np.ogrid[:query_featuremap_hw[0], :query_featuremap_hw[1]]
+        dist_sq = (yy - click_hw[0]) ** 2 + (xx - click_hw[1]) ** 2
+        mat_clickhw = np.exp(-dist_sq / (2.0 * sigma ** 2)).astype(np.float32)
+
         return queryimg, rsimg, mat_clickhw, np.array(bbox, dtype=np.float32), idx, cls_name

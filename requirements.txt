@@ -2,19 +2,15 @@
 #
 # CUDA installation order:
 # 1. Install torch and torchvision from the official PyTorch CUDA index that
-#    matches the NVIDIA driver (replace cu128 when another build is required):
-#    python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
+#    matches the NVIDIA driver (replace cu121 when another build is required):
+#    python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu121
 # 2. Install this file:
 #    python -m pip install -r requirements.txt
 
-torch>=2.1,<3
-torchvision>=0.16,<1
+torch==2.1.2
+torchvision==0.16.2
 
-numpy>=1.24.4,<3
-opencv-python-headless>=4.9.0.80,<6
-albumentations>=2.0,<3
+numpy==1.26.4
+opencv-python-headless==4.9.0.80
+albumentations==2.0.8
 matplotlib>=3.7,<4
-
-# Install requirements.txt first. Optional Grounding DINO dependencies:
-transformers>=4.50,<5
-Pillow>=10,<13

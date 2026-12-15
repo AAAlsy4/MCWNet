@@ -150,7 +150,7 @@ class Criterion(nn.Module):
         """Compute training losses and selection metrics.
 
         Args:
-            outputs: Output dictionary produced by ``PCWNet.forward``.
+            outputs: Output dictionary produced by ``MCWNet.forward``.
             target_boxes_xyxy: Ground-truth boxes in pixel-space XYXY format.
             image_size: Reference image ``(height, width)``.
             refinement_weight_scale: Multiplier for refinement-related losses.

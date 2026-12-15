@@ -31,16 +31,6 @@ logs/
 results/
 saved_models/
 vis/
-*.pdf
-*.docx
-*.zip
-*.tex
-*.xlsx
-findings.md
-progress.md
-task_plan.md
-revision_roadmap.md
-.planning/
 
 # PyInstaller
 #   Usually these files are written by a python script from a template

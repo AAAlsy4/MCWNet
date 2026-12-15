@@ -18,8 +18,8 @@ from torch.utils.data import ConcatDataset, DataLoader, Dataset
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from model.loss import Criterion, aligned_iou, normalize_xyxy_boxes
-from model.PCWNet import PCWNetConfig, PCWNet
-from utils.data_loader import RSDataset
+from model.MCWNet import MCWNetConfig, MCWNet
+from utils.data_loader import RSDataset, SUPPORTED_DATASETS, get_dataset_spec, load_pth_file
 
 
 WARMUP_EPOCHS = 2
@@ -27,9 +27,9 @@ WARMUP_EPOCHS = 2
 
 def parse_args() -> argparse.Namespace:
     """Parse command-line options for training or evaluation."""
-    parser = argparse.ArgumentParser(description="Train PCWNet")
+    parser = argparse.ArgumentParser(description="Train MCWNet")
     parser.add_argument("--data_root", default="./data")
-    parser.add_argument("--data_name", default="CVOGL_DroneAerial")
+    parser.add_argument("--data_name", default="CVOGL_DroneAerial", choices=SUPPORTED_DATASETS)
     parser.add_argument("--epochs", type=int, default=40)
     parser.add_argument("--batch_size", type=int, default=12)
     parser.add_argument("--num_workers", type=int, default=4)
@@ -39,15 +39,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--topk", type=int, default=7)
     parser.add_argument("--device", default="auto", help="auto, cpu, cuda, or cuda:0")
     parser.add_argument("--seed", type=int, default=13)
-    parser.add_argument("--checkpoint", default="saved_models/PCWNet_best.pth")
+    parser.add_argument("--checkpoint", default="saved_models/MCWNet_best.pth")
     parser.add_argument("--resume", default="")
     parser.add_argument("--eval", action="store_true")
-    parser.add_argument(
-        "--generalization",
-        action="store_true",
-        help="Evaluate a source checkpoint (--resume) on VIGOR-Building/test",
-    )
-    parser.add_argument("--split", default="val", choices=["val", "test"])
+    parser.add_argument("--split", default="val", choices=["val", "test", "test_merged"])
     parser.add_argument("--print_freq", type=int, default=100)
     return parser.parse_args()
 
@@ -63,10 +58,9 @@ def set_seed(seed: int) -> None:
 
 def validate_args(args: argparse.Namespace) -> None:
     """Validate evaluation checkpoint and training schedule options."""
-    if args.eval or args.generalization:
+    if args.eval:
         if not args.resume:
-            mode = "--generalization" if args.generalization else "--eval"
-            raise ValueError(f"{mode} requires --resume")
+            raise ValueError("--eval requires --resume")
         return
     if args.epochs < 1:
         raise ValueError("--epochs must be at least 1")
@@ -74,11 +68,12 @@ def validate_args(args: argparse.Namespace) -> None:
         raise ValueError("learning rates must be positive (--min_lr may be zero)")
 
 
-def build_model(args: argparse.Namespace) -> PCWNet:
-    """Construct PCWNet with candidate reranking enabled for all datasets."""
-    return PCWNet(PCWNetConfig(
+def build_model(args: argparse.Namespace) -> MCWNet:
+    """Construct MCWNet with candidate reranking enabled for all datasets."""
+    spec = get_dataset_spec(args.data_name)
+    return MCWNet(MCWNetConfig(
         topk=args.topk,
-        query_patch_scales=((0.25, 0.25), (0.50, 0.30), (0.75, 0.40)) if args.data_name == "CVOGL_SVI" else ((0.25, 0.25),),
+        query_patch_scales=spec.query_patch_scales,
     ))
 
 
@@ -89,7 +84,7 @@ def build_criterion() -> Criterion:
 
 def build_optimizer(
     args: argparse.Namespace,
-    model: PCWNet,
+    model: MCWNet,
     lr: float | None = None,
     backbone_lr: float | None = None,
 ) -> torch.optim.Optimizer:
@@ -179,17 +174,6 @@ def build_loader(
     )
 
 
-def build_train_val_loader(args: argparse.Namespace) -> DataLoader:
-    """Build one shuffled training loader containing train and val samples."""
-    dataset = ConcatDataset(
-        [
-            build_dataset(args, "train", augment=True),
-            build_dataset(args, "val", augment=True),
-        ]
-    )
-    return build_data_loader(args, dataset, shuffle=True)
-
-
 class ImageNetTransform:
     """Convert RGB uint8 images to ImageNet-normalized CHW tensors."""
 
@@ -219,7 +203,7 @@ def move_batch(batch: Tuple[object, ...], device: torch.device):
 
 
 def run_epoch(
-    model: PCWNet,
+    model: MCWNet,
     criterion: Criterion,
     loader: Iterable[Tuple[object, ...]],
     optimizer: torch.optim.Optimizer | None,
@@ -308,7 +292,7 @@ def checkpoint_score(metrics: Dict[str, float]) -> float:
 
 def save_checkpoint(
     path: str,
-    model: PCWNet,
+    model: MCWNet,
     epoch: int,
     metrics: Dict[str, float],
     training_state: Dict[str, object] | None = None,
@@ -330,7 +314,7 @@ def save_checkpoint(
 
 def load_checkpoint(path: str, model: torch.nn.Module) -> Dict[str, object]:
     """Load a checkpoint into ``model`` and return its stored metadata."""
-    checkpoint = torch.load(path, map_location="cpu")
+    checkpoint = load_pth_file(path)
     model.load_state_dict(checkpoint.get("state_dict", checkpoint))
     return checkpoint
 
@@ -345,15 +329,14 @@ def main() -> None:
     print(f"device={device}")
     model = build_model(args).to(device)
     criterion = build_criterion().to(device)
-    if args.eval or args.generalization:
+    if args.eval:
         load_checkpoint(args.resume, model)
         print("loaded checkpoint")
         data_name, split = args.data_name, args.split
-        if args.generalization:
-            data_name, split = "VIGOR-Building", "test"
-            print(f"generalization: source={args.data_name} target={data_name}/{split}")
+        eval_loader = build_loader(args, split, False, data_name)
+        print(f"eval_pth={eval_loader.dataset.data_path} samples={len(eval_loader.dataset)}")
         metrics = run_epoch(
-            model, criterion, build_loader(args, split, False, data_name), None, device, 0,
+            model, criterion, eval_loader, None, device, 0,
             args.print_freq,
         )
         print(json.dumps(metrics, indent=2))
@@ -363,6 +346,8 @@ def main() -> None:
     scheduler = build_scheduler(args, optimizer)
     train_loader = build_loader(args, "train", True)
     val_loader = build_loader(args, "val", False)
+    print(f"train_pth={train_loader.dataset.data_path} samples={len(train_loader.dataset)}")
+    print(f"val_pth={val_loader.dataset.data_path} samples={len(val_loader.dataset)}")
     best_score = float("-inf")
     best_epoch = -1
     for epoch in range(args.epochs):

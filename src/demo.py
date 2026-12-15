@@ -13,8 +13,8 @@ import torch
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from model.PCWNet import PCWNet, PCWNetConfig
-from utils.data_loader import RSDataset
+from model.MCWNet import MCWNet, MCWNetConfig
+from utils.data_loader import RSDataset, SUPPORTED_DATASETS, get_dataset_spec, load_pth_file
 from utils.utils import states_to_boxes
 
 
@@ -43,27 +43,27 @@ class ImageNetTransform:
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data_root", default="data")
-    parser.add_argument("--data_name", default="CVOGL_DroneAerial")
+    parser.add_argument("--data_name", default="CVOGL_DroneAerial", choices=SUPPORTED_DATASETS)
     parser.add_argument("--split", default="test")
     parser.add_argument("--index", type=int, default=0)
-    parser.add_argument("--checkpoint", default="saved_models/PCWNet_best.pth")
+    parser.add_argument("--checkpoint", default="saved_models/MCWNet_best.pth")
     parser.add_argument("--device", default="auto", help="auto, cpu, cuda, or cuda:0")
     parser.add_argument("--save_dir", default="vis")
     parser.add_argument("--topk", type=int, default=7)
     return parser.parse_args()
 
 
-def load_model(args: argparse.Namespace, device: torch.device) -> PCWNet:
+def load_model(args: argparse.Namespace, device: torch.device) -> MCWNet:
     path = Path(args.checkpoint)
     if not path.is_file():
         raise FileNotFoundError(f"Checkpoint not found: {path}")
-    checkpoint = torch.load(path, map_location="cpu")
+    checkpoint = load_pth_file(path)
     saved = checkpoint.get("config", {}) if isinstance(checkpoint, dict) else {}
-    valid = {field.name for field in fields(PCWNetConfig)}
+    valid = {field.name for field in fields(MCWNetConfig)}
     values = {key: value for key, value in saved.items() if key in valid}
     values["topk"] = args.topk
-    values["query_patch_scales"] = ((0.25, 0.25), (0.50, 0.30), (0.75, 0.40)) if args.data_name == "CVOGL_SVI" else ((0.25, 0.25),)
-    model = PCWNet(PCWNetConfig(**values)).to(device)
+    values["query_patch_scales"] = get_dataset_spec(args.data_name).query_patch_scales
+    model = MCWNet(MCWNetConfig(**values)).to(device)
     state_dict = checkpoint.get("state_dict", checkpoint)
     model.load_state_dict(state_dict)
     model.eval()
@@ -135,7 +135,7 @@ def intersection_over_union(first: Sequence[float], second: Sequence[float]) -> 
     return intersection / max(area_a + area_b - intersection, 1e-12)
 
 
-def export_sample(model: PCWNet, dataset: RSDataset, index: int,
+def export_sample(model: MCWNet, dataset: RSDataset, index: int,
                   args: argparse.Namespace, device: torch.device) -> Path:
     query, reference, prompt, ground_truth, _, _ = dataset[index]
     with torch.inference_mode():

@@ -23,8 +23,8 @@ CANDIDATE_NMS_IOU = 0.7
 
 
 @dataclass
-class PCWNetConfig:
-    """Hyperparameters controlling the PCWNet model architecture."""
+class MCWNetConfig:
+    """Hyperparameters controlling the MCWNet model architecture."""
 
     decoder_dim: int = 512
     decoder_heads: int = 8
@@ -54,23 +54,12 @@ class CoarseSemanticEncoder(nn.Module):
         super().__init__()
         # Keep exactly one coarse backbone line uncommented.
         self.features, self.out_channels = self._convnext_tiny(pretrained)
-        # self.features, self.out_channels = self._resnet50(pretrained)
         # self.features, self.out_channels = self._swin_t(pretrained)
 
     @staticmethod
     def _convnext_tiny(pretrained: bool) -> Tuple[nn.Module, int]:
         weights = models.ConvNeXt_Tiny_Weights.DEFAULT if pretrained else None
         return models.convnext_tiny(weights=weights).features, 768
-
-    @staticmethod
-    def _resnet50(pretrained: bool) -> Tuple[nn.Module, int]:
-        weights = models.ResNet50_Weights.DEFAULT if pretrained else None
-        base = models.resnet50(weights=weights)
-        features = nn.Sequential(
-            base.conv1, base.bn1, base.relu, base.maxpool,
-            base.layer1, base.layer2, base.layer3, base.layer4,
-        )
-        return features, 2048
 
     @staticmethod
     def _swin_t(pretrained: bool) -> Tuple[nn.Module, int]:
@@ -92,7 +81,6 @@ class FineFeaturePyramid(nn.Module):
         # Keep exactly one fine backbone line uncommented for both views.
         self._init_resnet(models.resnet34, (64, 128, 256), pretrained)
         # self._init_resnet(models.resnet18, (64, 128, 256), pretrained)
-        # self._init_convnext_tiny(pretrained)
 
     def _init_resnet(self, build_backbone, channels: Tuple[int, int, int], pretrained: bool) -> None:
         weights = models.get_model_weights(build_backbone).DEFAULT if pretrained else None
@@ -102,15 +90,6 @@ class FineFeaturePyramid(nn.Module):
         self.layer2 = base.layer2
         self.layer1 = base.layer3
         self.out_channels = dict(zip(("layer3", "layer2", "layer1"), channels))
-
-    def _init_convnext_tiny(self, pretrained: bool) -> None:
-        weights = models.ConvNeXt_Tiny_Weights.DEFAULT if pretrained else None
-        features = models.convnext_tiny(weights=weights).features
-        self.stem = features[0]
-        self.layer3 = features[1]
-        self.layer2 = features[2:4]
-        self.layer1 = features[4:6]
-        self.out_channels = {"layer3": 96, "layer2": 192, "layer1": 384}
 
     def forward(self, images: torch.Tensor) -> TensorDict:
         """Return multi-scale feature maps for ``[B, 3, H, W]`` images."""
@@ -531,13 +510,13 @@ def candidate_nms_mask(
     return keep_mask
 
 
-class PCWNet(nn.Module):
-    """Probabilistic coarse-to-fine warp network for cross-view localization."""
+class MCWNet(nn.Module):
+    """Matching-based coarse-to-fine warp network for cross-view localization."""
 
-    def __init__(self, config: Optional[PCWNetConfig] = None) -> None:
+    def __init__(self, config: Optional[MCWNetConfig] = None) -> None:
         """Assemble the coarse matcher, refiners, and candidate reranker."""
         super().__init__()
-        self.config = config or PCWNetConfig()
+        self.config = config or MCWNetConfig()
         cfg = self.config
 
         # Shared coarse encoder and view-specific fine feature pyramids.
@@ -591,7 +570,7 @@ class PCWNet(nn.Module):
         for parameter in self.coarse_encoder.parameters():
             parameter.requires_grad_(False)
 
-    def train(self, mode: bool = True) -> "PCWNet":
+    def train(self, mode: bool = True) -> "MCWNet":
         """Set training mode while keeping the frozen coarse encoder in eval mode."""
         super().train(mode)
         self.coarse_encoder.eval()
