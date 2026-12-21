@@ -8,7 +8,8 @@ Official implementation of the paper *MCWNet: Matching-Based Coarse-to-Fine Warp
 
 ## Abstract
 
-> Point-prompted cross-view object geo-localization must identify the satellite counterpart of the clicked object, including when several objects share the same query--reference image pair. Accurate prediction of the originally annotated object alone does not establish this correspondence: a model can rely on scene-level cues and remain insensitive to a changed target. We study matching-based candidate selection with the Matching-Based Coarse-to-Fine Warp Network (MCWNet). A Prompt-conditioned Anchor Decoder retains multiple candidate regions, an Object Warp Refiner updates each candidate using local cross-view correlations, and a Cross-view Reranker compares prompt-local evidence before final selection. On the original CVOGL test sets, MCWNet achieves $80.68\%/71.74\%$ Acc@0.25/Acc@0.50 for Drone-to-Satellite and $52.31\%/45.84\%$ for Ground-to-Satellite. Under the CVOGL-MO target-switching protocol, MCWNet reaches $40.59\%$ Target-Switch Rate and $35.84\%$ Prompt Consistency Score on Drone queries, while Ground queries remain at $17.50\%$ Target-Switch Rate.
+> Point-prompted Drone-to-Satellite cross-view object geo-localization (CVOGL) locates a user-clicked target from an unmanned aerial vehicle (UAV) image inside a satellite image. When a scene has many similar objects, single-shot detectors mix global search with box regression in one feature space. They often rely on global scene context and output a single box that ignores the point prompt. To solve these problems, we treat point-prompted CVOGL as explicit multi-hypothesis spatial verification and propose the Matching-Based Coarse-to-Fine Warp Network (MCWNet). The network uses three separation designs. First, it separates global semantic search in a frozen shared encoder from local geometric alignment in trainable view-specific feature pyramids. Second, it keeps multiple parallel hypotheses from a Prompt-conditioned Anchor Decoder and updates them through three local-correlation Object Warp Refiner stages before making a final choice. Third, a Cross-view Reranker scores each candidate using matching features and refinement history, while blocking direct ranking gradients from reaching the Fine Feature Pyramids and final box states. On the CVOGL Drone-to-Satellite test split, MCWNet reaches $80.68\%$ Acc@0.25 and $71.74\%$ Acc@0.50. On the CVOGL-MO multi-object target-switching protocol, standalone MCWNet gets $7.31\%$ SelfIoU, $50.58\%$ Target-Switch Rate (TSR), and $46.88\%$ Prompt Consistency Score (PCS) without contrastive loss supervision. Adding CVMCL further improves the results to $5.91\%$ SelfIoU, $54.91\%$ TSR, and $51.66\%$ PCS. Further analysis shows that cross-view ranking, not candidate generation, is the main bottleneck under large viewpoint changes.\end{abstract}
+
 
 ---
 
@@ -32,17 +33,21 @@ Official implementation of the paper *MCWNet: Matching-Based Coarse-to-Fine Warp
 
 ### Pretrained Models
 
-| Model             | Task                | Description                | Link                                                                                              |
-| :---------------- | :------------------ | :------------------------- | :------------------------------------------------------------------------------------------------ |
-| `DroneAerial.pth` | Drone-to-Satellite  | Best validation checkpoint | [Download](https://drive.google.com/file/d/1r1sLfu3F5jZdlWJC5CskkFE_t1MqosFr/view?usp=drive_link) |
-| `SVI.pth`         | Ground-to-Satellite | Best validation checkpoint | [Download](https://drive.google.com/file/d/1_1u14Ypq1a9PBD4U_SPnXwpKjjYynqAM/view?usp=drive_link) |
+| Model                | Task                | Description                                    | Link                                                                                              |
+| :------------------- | :------------------ | :--------------------------------------------- | :------------------------------------------------------------------------------------------------ |
+| `DroneAerial.pth`    | Drone-to-Satellite  | Best validation checkpoint trained on CVOGL    | [Download](https://drive.google.com/file/d/1r1sLfu3F5jZdlWJC5CskkFE_t1MqosFr/view?usp=drive_link) |
+| `DroneAerial_MO.pth` | Drone-to-Satellite  | Best validation checkpoint trained on CVOGL-MO | [Download](https://drive.google.com/file/d/1eJF5O5szQyFWNx6KsB9EZP834DULy4tV/view?usp=drive_link) |
+| `SVI.pth`            | Ground-to-Satellite | Best validation checkpoint trained on CVOGL    | [Download](https://drive.google.com/file/d/1_1u14Ypq1a9PBD4U_SPnXwpKjjYynqAM/view?usp=drive_link) |
+| `SVI_MO.pth`         | Ground-to-Satellite | Best validation checkpoint trained on CVOGL-MO | [Download](https://drive.google.com/file/d/1Z-ffJTBdseBVhQ3SWwELB0s6KP0hBe_J/view?usp=drive_link) |
 
 Place the downloaded weights under `saved_models/`:
 
 ```text
 saved_models/
 ├── DroneAerial.pth
-└── SVI.pth
+├── DroneAerial-MO.pth
+├── SVI.pth
+└── SVI-MO.pth
 ```
 
 ### Dataset
@@ -167,30 +172,37 @@ This writes `01_query_point_prompt.png` … `06_final_reranked_prediction.png` i
 
 ## Object-click sensitivity experiment
 
-### CVOGL-MO Table IV (existing checkpoints, no training)
+Download the CVOGL-MO annotations and place them under the matching dataset directory:
 
-Move the two required annotation files downloaded from the CVOGL-MO repository into `data/`:
-
-- `data/CVOGL_DroneAerial/CVOGL_DroneAerial_test_merged.pth`
-- `data/CVOGL_SVI/CVOGL_SVI_test_merged.pth`
-
-The `train_expand.pth` files are not needed. Images come from the existing `query/` and `satellite/` directories. This evaluation uses real annotated objects; Grounding DINO and Transformers are not required.
-
-```bash
-python src/point_sensitivity.py --data_name CVOGL_DroneAerial --checkpoint saved_models/DroneAerial.pth
-python src/point_sensitivity.py --data_name CVOGL_SVI --checkpoint saved_models/SVI.pth
+```text
+data/CVOGL_DroneAerial/CVOGL_DroneAerial_train_expand.pth
+data/CVOGL_DroneAerial/CVOGL_DroneAerial_test_merged.pth
+data/CVOGL_SVI/CVOGL_SVI_train_expand.pth
+data/CVOGL_SVI/CVOGL_SVI_test_merged.pth
 ```
 
-The script groups annotations by **both query and satellite image filenames**, predicts each clicked object once, and then evaluates all within-scene object switches following Eqs. (17)–(19) of the CVOGL-MO paper:
+The images remain in the existing `query/` and `satellite/` directories.
 
-- **SelfIoU**: mean IoU between predictions for two different object clicks in the same scene.
-- **TSR**: fraction of switches whose destination prediction achieves IoU >= 0.5 with the destination object's satellite ground truth.
-- **PCS**: `TSR * (1 - SelfIoU)`, computed from fractional aggregate metrics.
+### Train on CVOGL-MO
 
-All three metrics are printed as percentages and weighted by object switches rather than averaged per scene. RGB/ImageNet normalization and integer-pixel Gaussian click maps follow the original dataset conventions; target boxes are clipped to `[0, 1023]`.
+```bash
+python src/train.py --data_name CVOGL-MO_DroneAerial --checkpoint saved_models/CVOGL-MO_DroneAerial.pth
+python src/train.py --data_name CVOGL-MO_SVI --checkpoint saved_models/CVOGL-MO_SVI.pth
 
-The default `--pair_order ordered` enumerates both `i -> j` and `j -> i` to avoid annotation-order dependence; pass `--pair_order unordered` to evaluate `i < j` with `j` as the destination. The complete sets contain 450 Drone scenes (1,091 objects / 1,732 directed switches) and 343 Ground scenes (828 objects / 1,314 directed switches), without detector-based filtering or farthest-pair selection.
+# MCWNet + CVMCL
+python cvmcl/train.py --data_name CVOGL-MO_DroneAerial --checkpoint saved_models/DroneAerial_MO.pth
+python cvmcl/train.py --data_name CVOGL-MO_SVI --checkpoint saved_models/SVI_MO.pth
+```
 
-Reports are saved to `results/<data_name>.json`, including per-object predictions/targets, all switch pairs, and aggregate metrics. Use `--results` to override the output path, `--source_pth` to override the annotation file, `--max_samples N` for partial smoke tests, `--batch_size` to control inference memory, and `--cpu_threads` (default `4`) for CPU evaluation.
+Training automatically uses the expanded CVOGL-MO training annotations.
 
-These commands evaluate MCWNet trained on the original CVOGL training splits without CVOGL-MO fine-tuning or CVMCL.
+### Point-sensitivity inference
+
+Run `point_sensitivity.py` with an original CVOGL checkpoint or a CVOGL-MO checkpoint:
+
+```bash
+python src/point_sensitivity.py --data_name CVOGL-MO_DroneAerial --checkpoint saved_models/CVOGL-MO_DroneAerial.pth
+python src/point_sensitivity.py --data_name CVOGL-MO_SVI --checkpoint saved_models/CVOGL-MO_SVI.pth
+```
+
+The script evaluates SelfIoU, Target-Switch Rate (TSR), and Prompt Consistency Score (PCS), and saves the detailed report to `results/<data_name>.json`. Use `--max_samples N` for a quick run, `--batch_size N` to control memory, or `--results PATH` to change the output path.

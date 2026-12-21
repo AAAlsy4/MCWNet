@@ -18,7 +18,6 @@ class LossConfig:
     anchor_weight: float = 1.0
     warp_weight: float = 2.0
     best_box_weight: float = 2.0
-    giou_weight: float = 2.0
     selected_box_weight: float = 1.0
     certainty_weight: float = 1.0
     selection_weight: float = 1.0
